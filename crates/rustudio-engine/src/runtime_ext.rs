@@ -6990,9 +6990,10 @@ pub fn load_fbx(lua: &Lua, id: u64, bytes: &[u8]) -> mlua::Result<Ref> {
                     })?);
                 for (i, node) in n.iter().enumerate() {
                     if let Some(g) = &node.mesh {
+                        let local = rustudio_core::asset_import::recenter_fbx_geometry(g);
                         rustudio_core::assets::register_generated(
                             &format!("rbxtemp://rustudio/fbx/{id}/{i}"),
-                            rustudio_core::fbx::encode_mesh(g),
+                            rustudio_core::fbx::encode_mesh(&local),
                         );
                     }
                     if let Some((_, tex)) = &node.texture {
@@ -13494,12 +13495,21 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
                 let compute_cfg = true;
                 compute_cfg
                     .then(|| {
+                        let precise_tris = coll_fid == rustudio_physics::physics_mesh::FIDELITY_PRECISE
+                            && parsed_mesh.as_ref().is_some_and(|m| {
+                                rustudio_physics::physics_mesh::uses_precise_triangles(&m.positions)
+                            });
                         // Reuse collision.rs's background-decomposed & disk-cached unit
                         // hulls when ready so CreateMeshPartAsync never re-runs V-HACD
-                        // synchronously on the Lua thread.
-                        let cached_hulls = match rustudio_physics::collision::hulls(&content, coll_fid) {
-                            rustudio_physics::collision::Lookup::Ready(h) => Some(h),
-                            _ => None,
+                        // synchronously on the Lua thread. Open/thin terrain sheets at
+                        // Precise fidelity encode exact 3-vertex triangle hulls instead.
+                        let cached_hulls = if precise_tris {
+                            None
+                        } else {
+                            match rustudio_physics::collision::hulls(&content, coll_fid) {
+                                rustudio_physics::collision::Lookup::Ready(h) => Some(h),
+                                _ => None,
+                            }
                         };
                         if let Some(h) = cached_hulls {
                             Some(rustudio_physics::physics_mesh::build_physical_config_from_hulls(
@@ -16780,6 +16790,57 @@ end
             .unwrap();
         assert_eq!(got, LoadedAssetBytes::Model(rbxm.to_vec()));
         assert!(resolve_load_asset_bytes(106, None, Some(png), None, || Err("signed out".into())).is_err());
+    }
+
+    #[test]
+    fn load_fbx_recenters_generated_mesh_geometry() {
+        let bytes = rustudio_core::fbx::sample([200.0, 100.0, 300.0], [80_000.0, -4_000.0, -5_000.0]);
+        let d = Document::new_place();
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Edit));
+        let id = 9_999_888_777u64;
+        let model = load_fbx(&rt.lua, id, &bytes).unwrap();
+        let w = rt.leave();
+        let mut mesh_part = None;
+        let mut stack = vec![model];
+        while let Some(r) = stack.pop() {
+            if let Some(inst) = w.d().dom.get_by_ref(r) {
+                if inst.class == "MeshPart" {
+                    mesh_part = Some(r);
+                    break;
+                }
+                stack.extend(inst.children().iter().copied());
+            }
+        }
+        let mp = mesh_part.expect("load_fbx must create a MeshPart");
+        let uri = match w.d().prop(mp, "MeshId") {
+            Some(Variant::ContentId(c)) => c.as_str().to_string(),
+            other => panic!("unexpected MeshId: {other:?}"),
+        };
+        let encoded = rustudio_core::assets::generated(&uri)
+            .expect("load_fbx must register generated mesh bytes");
+        let parsed = rustudio_core::mesh::parse(&encoded).expect("valid encoded mesh");
+        let center = (parsed.min + parsed.max) * 0.5;
+        let extent = parsed.max - parsed.min;
+        assert!(
+            center.length() < 1e-3,
+            "generated FBX mesh must be recentered around origin (got center={center:?}, extent={extent:?})"
+        );
+        let offset = rustudio_core::mesh_bvh::union_offset_for_initial(&uri, Some(extent), false);
+        assert!(
+            offset.length() < 1e-4,
+            "union_offset_for_initial must be zero for recentered FBX mesh, got {offset:?}"
+        );
+        assert_eq!(
+            rustudio_physics::physics_mesh::fidelity(w.d(), mp),
+            Some(rustudio_physics::physics_mesh::FIDELITY_DEFAULT),
+            "load_fbx MeshParts must default to CollisionFidelity.Default, not Box"
+        );
+        let q = world_root_part(w.d(), mp, "MeshPart").expect("QPart for FBX MeshPart");
+        assert!(
+            q.mesh,
+            "FBX MeshPart without PhysicalConfigData must raycast against its mesh BVH, not its bounding box"
+        );
     }
 
     #[test]

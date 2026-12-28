@@ -285,9 +285,7 @@ impl Painter {
                 log::warn!(
                     "Surface::configure failed ({first_err}); waiting for GPU idle before retry"
                 );
-                let _ = render_state
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely());
+                poll_device_for_surface_op(&render_state.device);
                 if let Some(err) = try_configure(&surface_state.surface) {
                     log::warn!("Surface::configure retry failed ({err}); scheduling surface recreate");
                     surface_state.needs_recreate = true;
@@ -362,9 +360,7 @@ impl Painter {
         self.msaa_texture_view.remove(&viewport_id);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(render_state) = self.render_state.as_ref() {
-            let _ = render_state
-                .device
-                .poll(wgpu::PollType::wait_indefinitely());
+            poll_device_for_surface_op(&render_state.device);
         }
         drop(old_state);
 
@@ -600,9 +596,7 @@ impl Painter {
             crate::prewarm::before_paint();
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(render_state) = self.render_state.as_ref() {
-                let _ = render_state
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely());
+                poll_device_for_surface_op(&render_state.device);
             }
             if viewport_id == ViewportId::ROOT {
                 log::warn!("No root window - clearing all surfaces");
@@ -1481,9 +1475,7 @@ impl Painter {
             crate::prewarm::before_paint();
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(render_state) = self.render_state.as_ref() {
-                let _ = render_state
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely());
+                poll_device_for_surface_op(&render_state.device);
             }
         }
         self.surfaces.retain(|id, _| active_viewports.contains(id));
@@ -1496,6 +1488,20 @@ impl Painter {
     #[expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)]
     pub fn destroy(&mut self) {
         // TODO(emilk): something here?
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn poll_device_for_surface_op(device: &wgpu::Device) {
+    #[cfg(target_os = "android")]
+    let poll_type = wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_millis(750)),
+    };
+    #[cfg(not(target_os = "android"))]
+    let poll_type = wgpu::PollType::wait_indefinitely();
+    if let Err(err) = device.poll(poll_type) {
+        log::warn!("wgpu device.poll during surface op returned: {err:?}");
     }
 }
 

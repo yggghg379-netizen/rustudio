@@ -228,8 +228,18 @@ fn piece_in_str(
         positions.extend_from_slice(tri);
     }
     let phys = physics_mesh::build_physical_config_in_part_space(&positions, &[], size, collision_fidelity);
+    let pos = if centred {
+        let p = (rot.as_dmat3() * center).as_vec3();
+        Vec3::new(
+            if p.x.abs() < 1e-6 { 0.0 } else { p.x },
+            if p.y.abs() < 1e-6 { 0.0 } else { p.y },
+            if p.z.abs() < 1e-6 { 0.0 } else { p.z },
+        )
+    } else {
+        frame.pos
+    };
     Ok(Piece {
-        xf: if centred { Xform { pos: (rot.as_dmat3() * center).as_vec3(), rot } } else { frame },
+        xf: Xform { pos, rot },
         size,
         mesh,
         tris: out.len(),
@@ -1309,9 +1319,10 @@ fn ops_begin(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resul
     }
 }
 
-/// `__geo_ops_poll(id)`: returns `(false)` while the worker is still running,
-/// `(true, true, result)` on completion, or `(true, false, err)` on failure.
-fn ops_poll(lua: &Lua, id: u64) -> mlua::Result<MultiValue> {
+/// `__geo_ops_poll(id)` / `__geo_ops_wait(id)`: returns `(false)` while the
+/// worker is still running (when `wait_sync` is false), `(true, true, result)`
+/// on completion, or `(true, false, err)` on failure.
+fn ops_poll(lua: &Lua, id: u64, wait_sync: bool) -> mlua::Result<MultiValue> {
     let outcome = {
         let mut jobs = lua.app_data_mut::<CsgJobs>().unwrap();
         let Some(job) = jobs.pending.get(&id) else {
@@ -1321,7 +1332,7 @@ fn ops_poll(lua: &Lua, id: u64) -> mlua::Result<MultiValue> {
                 Value::String(lua.create_string("CSG job not found")?),
             ]));
         };
-        let polled = if cfg!(test) {
+        let polled = if wait_sync || cfg!(test) {
             match job.rx.recv() {
                 Ok(v) => Some(v),
                 Err(_) => Some(Err("CSG worker exited unexpectedly".into())),
@@ -1423,19 +1434,36 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "__geo_ops_poll",
-        lua.create_function(|lua, id: f64| ops_poll(lua, id as u64))?,
+        lua.create_function(|lua, id: f64| ops_poll(lua, id as u64, false))?,
+    )?;
+    g.set(
+        "__geo_ops_wait",
+        lua.create_function(|lua, id: f64| ops_poll(lua, id as u64, true))?,
+    )?;
+    g.set(
+        "__geo_ops_sync_allowed",
+        lua.create_function(|_, ()| Ok(super::super::world::procedural_model::is_evaluating()))?,
     )?;
     lua.load(
         r#"
 local M = __rs_lua_methods
 local begin_op = __geo_ops_begin
 local poll_op = __geo_ops_poll
+local wait_op = __geo_ops_wait
+local sync_allowed = __geo_ops_sync_allowed
 for _, name in {"UnionAsync", "SubtractAsync", "IntersectAsync", "FragmentAsync", "SweepPartAsync", "BakeToMeshAsync", "GetSurfaceSlotsAsync"} do
     M[name] = function(self, ...)
         local ok, id_or_err = begin_op(name, self, ...)
         if not ok then
-            task.wait()
+            if coroutine.isyieldable() and not sync_allowed() then
+                task.wait()
+            end
             error(id_or_err, 0)
+        end
+        if sync_allowed() then
+            local _, rok, res = wait_op(id_or_err)
+            if not rok then error(res, 0) end
+            return res
         end
         if not coroutine.isyieldable() then
             error("thread is not yieldable", 0)
