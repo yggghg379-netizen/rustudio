@@ -1,0 +1,44 @@
+name: Build Rustudio Web
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust & wasm32
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install WASI SDK & Trunk
+        run: |
+          cargo install trunk --locked
+          wget -q https://github.com
+          tar -xzf wasi-sdk-24.0-x86_64-linux.tar.gz
+          echo "WASI_SDK_PATH=$PWD/wasi-sdk-24.0-x86_64-linux" >> $GITHUB_ENV
+
+      - name: Build Rustudio Web
+        run: |
+          if [ -f "./scripts/build-web-release.sh" ]; then
+            chmod +x ./scripts/build-web-release.sh
+            ./scripts/build-web-release.sh
+          else
+            cd crates/rustudio-web && trunk build --release
+          fi
+
+      - name: Upload Web Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustudio-web
+          path: |
+            rustudio-web.tar.gz
+            dist/
+            crates/rustudio-web/dist/
+          if-no-files-found: warn
