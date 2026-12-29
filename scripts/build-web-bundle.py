@@ -383,12 +383,26 @@ def resize_texture_bytes(data: bytes, keep_alpha: bool) -> bytes:
         return data
 
 
+def write_material_index() -> None:
+    """Write the exact asset-id allowlist used by the browser's local CDN check."""
+    OUT_RBX.mkdir(parents=True, exist_ok=True)
+    ids = sorted(
+        int(path.stem)
+        for path in OUT_RBX.glob("*.bin")
+        if path.stem.isdigit() and path.is_file()
+    )
+    index_path = OUT_RBX / "index.json"
+    index_path.write_text(json.dumps(ids, separators=(",", ":")) + "\\n", encoding="utf-8")
+    print(f"Wrote {index_path} ({len(ids)} asset IDs)")
+
+
 def build_material_packs() -> None:
     matpack_path = ROOT / "crates/rustudio-render/src/matpack.rs"
     if not matpack_path.is_file():
         return
     if OUT_RBX.is_dir() and len(list(OUT_RBX.glob("*.bin"))) >= 400 and "--rebuild-materials" not in sys.argv:
         print(f"Skipping {OUT_RBX.name} (already built; pass --rebuild-materials to regenerate)")
+        write_material_index()
         return
     matpack_rs = matpack_path.read_text()
     pack_ids: set[int] = set()
@@ -432,6 +446,7 @@ def build_material_packs() -> None:
         f"Wrote {OUT_RBX}: {xml_count} material pack XMLs + {tex_count} textures "
         f"(raw {total_raw/1e6:.2f} MB -> web 512px {total_out/1e6:.2f} MB)"
     )
+    write_material_index()
 
 
 def lz4_block_decompress(src: bytes) -> bytes:
