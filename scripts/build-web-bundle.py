@@ -392,7 +392,7 @@ def write_material_index() -> None:
         if path.stem.isdigit() and path.is_file()
     )
     index_path = OUT_RBX / "index.json"
-    index_path.write_text(json.dumps(ids, separators=(",", ":")) + "\\n", encoding="utf-8")
+    index_path.write_text(json.dumps(ids, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Wrote {index_path} ({len(ids)} asset IDs)")
 
 
